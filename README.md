@@ -239,9 +239,15 @@ with both pinned to Intel. That works the same in intel and on-demand mode,
 and leaves the NVIDIA GPU free to power off:
 
 ```bash
-chrome-intel --setup   # make the Chrome menu entry and web apps use it
+chrome-intel --setup   # make the Chrome menu entry, web apps and command-line tools use it
 chrome-intel --undo    # back to the stock launchers
 ```
+
+Command-line tools that open links (`aws sso login`, `gh auth login`, anything
+using Python's `webbrowser`) start `google-chrome` directly when Chrome isn't
+running, without the menu entry. So `--setup` also sets `BROWSER` in
+`~/.profile`, which makes them use `chrome-intel` from your next login.
+`--undo` removes that line again.
 
 Then quit Chrome completely (Ctrl+Shift+Q) and start it from the menu. To
 check, play a video, open `chrome://media-internals`, select the player and
@@ -250,17 +256,10 @@ look for `kVideoDecoderName: VaapiVideoDecoder`. `FFmpegVideoDecoder` or
 app's shortcut when you reinstall the app, so run `--setup` again after that.
 
 If `chrome://gpu` shows "Vulkan: Disabled" and "Video Decode: Software only"
-even after `--setup`, another program probably started Chrome. When Chrome
-isn't running and a command-line tool opens a link (`aws sso login`,
-`gh auth login`, anything using Python's `webbrowser`), the tool starts
-`google-chrome` directly, without the menu entry and without `chrome-intel`.
+even after `--setup`, another program probably started Chrome without
+`chrome-intel`, for example a command-line tool before you logged in again.
 Every window you open later joins that session, so none of them get the fix.
-Quit Chrome completely and start it from the menu, and make those tools use
-`chrome-intel` by adding this line to `~/.profile` (it applies from your next login):
-
-```bash
-export BROWSER=/usr/local/bin/chrome-intel
-```
+Quit Chrome completely and start it from the menu.
 
 `Dav1dVideoDecoder` means the video is AV1. The UHD 630 can't decode AV1 in
 hardware, and YouTube often sends it. To get VP9 instead, which the GPU does

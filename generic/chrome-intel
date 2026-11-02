@@ -2,8 +2,9 @@
 # chrome-intel: run Google Chrome on the Intel GPU with hardware video decode
 #
 # Usage: chrome-intel [chrome options]   start Chrome
-#        chrome-intel --setup            make the Chrome menu entry and web
-#                                        app shortcuts start Chrome this way
+#        chrome-intel --setup            make the Chrome menu entry, web app
+#                                        shortcuts and command-line tools
+#                                        start Chrome this way
 #        chrome-intel --undo             go back to the stock launchers
 #
 # Chrome only decodes video in hardware (VA-API) when its Vulkan device and
@@ -16,6 +17,8 @@ CHROME=/opt/google/chrome/google-chrome
 STOCK_DESKTOP=/usr/share/applications/google-chrome.desktop
 APPS=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 MARK="X-Chrome-Intel=true"
+PROFILE=$HOME/.profile
+PROFILE_MARK="# Added by chrome-intel --setup"
 
 usage() {
   echo "Usage: $(basename "$0") [--setup|--undo|chrome options]"
@@ -66,6 +69,16 @@ setup() {
     echo "Updated $f"
   done
   update-desktop-database "$APPS" 2>/dev/null || true
+
+  # Command-line tools (aws sso login, Python's webbrowser, ...) run
+  # google-chrome directly when Chrome isn't running. BROWSER makes them
+  # use this script instead.
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?BROWSER=' "$PROFILE" 2>/dev/null; then
+    echo "BROWSER is already set in $PROFILE; left it as it is"
+  else
+    printf '\n%s\nexport BROWSER=%s\n' "$PROFILE_MARK" "$self" >> "$PROFILE"
+    echo "Set BROWSER in $PROFILE (applies from your next login)"
+  fi
   echo "Quit Chrome completely (Ctrl+Shift+Q) and start it again from the menu."
 }
 
@@ -83,6 +96,21 @@ undo() {
     echo "Restored $f"
   done
   update-desktop-database "$APPS" 2>/dev/null || true
+
+  # The lines --setup added: the marker, the export after it and the blank
+  # line before it
+  if grep -qxF "$PROFILE_MARK" "$PROFILE" 2>/dev/null; then
+    local kept
+    kept=$(awk -v mark="$PROFILE_MARK" '
+      $0 == mark { drop = 1; blank = 0; next }
+      drop       { drop = 0; next }
+      blank      { print ""; blank = 0 }
+      $0 == ""   { blank = 1; next }
+                 { print }
+      END        { if (blank) print "" }' "$PROFILE")
+    printf '%s\n' "$kept" > "$PROFILE"
+    echo "Removed BROWSER from $PROFILE (applies from your next login)"
+  fi
 }
 
 case "${1:-}" in
