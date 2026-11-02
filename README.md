@@ -249,6 +249,19 @@ look for `kVideoDecoderName: VaapiVideoDecoder`. `FFmpegVideoDecoder` or
 `VpxVideoDecoder` means it is still decoding on the CPU. Chrome rewrites a web
 app's shortcut when you reinstall the app, so run `--setup` again after that.
 
+If `chrome://gpu` shows "Vulkan: Disabled" and "Video Decode: Software only"
+even after `--setup`, another program probably started Chrome. When Chrome
+isn't running and a command-line tool opens a link (`aws sso login`,
+`gh auth login`, anything using Python's `webbrowser`), the tool starts
+`google-chrome` directly, without the menu entry and without `chrome-intel`.
+Every window you open later joins that session, so none of them get the fix.
+Quit Chrome completely and start it from the menu, and make those tools use
+`chrome-intel` by adding this line to `~/.profile` (it applies from your next login):
+
+```bash
+export BROWSER=/usr/local/bin/chrome-intel
+```
+
 `Dav1dVideoDecoder` means the video is AV1. The UHD 630 can't decode AV1 in
 hardware, and YouTube often sends it. To get VP9 instead, which the GPU does
 decode, install the
