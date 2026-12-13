@@ -14,9 +14,19 @@ TOOLS="gpu-toggle gpu-toggle-auto fingerprint-lid shortcut-check chrome-intel"
 install_gpu_toggle() {
   install -Dm755 "$REPO_DIR/generic/gpu-toggle" "$PREFIX/bin/gpu-toggle"
   echo "Installed $PREFIX/bin/gpu-toggle"
+  if [ -d /etc/apt/apt.conf.d ]; then
+    install_gpu_toggle_apt_hook
+  fi
   if [ -d /etc/tlp.d ]; then
     install_gpu_toggle_tlp
   fi
+}
+
+# apt hook: warn when a kernel update arrives before its NVIDIA module
+install_gpu_toggle_apt_hook() {
+  local conf=/etc/apt/apt.conf.d/99gpu-toggle-check
+  sed "s#/usr/local/bin/#$PREFIX/bin/#g" "$REPO_DIR/generic/gpu-toggle-check.apt.conf" > "$conf"
+  echo "Installed $conf (warns after apt if a kernel has no NVIDIA module)"
 }
 
 # Boot service: pick intel or on-demand from the connected monitors

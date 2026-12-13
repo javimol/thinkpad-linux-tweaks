@@ -1,12 +1,14 @@
 #!/bin/bash
 # gpu-toggle: Quickly switch between Intel (Cool) and NVIDIA (Monitor) modes
 #
-# Usage: gpu-toggle [-y] [intel|on-demand|nvidia|status|auto|report]
+# Usage: gpu-toggle [-y] [intel|on-demand|nvidia|status|auto|report|check]
 #   No mode given: toggle between intel and on-demand.
 #   -y: skip the confirmation prompt.
 #   auto: for boot, before the login screen starts (gpu-toggle-auto.service).
 #         External monitor connected -> on-demand, otherwise intel.
 #   report: print system details to paste into a test report.
+#   check: check that the NVIDIA module is built for the running kernel and
+#          the one that boots next (also run by the apt hook, with --quiet).
 #
 # Switching to intel also unloads the NVIDIA driver and lets the kernel cut
 # the GPU's power (D3cold), without waiting for a reboot.
@@ -16,7 +18,7 @@ set -euo pipefail
 NVIDIA_MODULES="nvidia_uvm nvidia_drm nvidia_modeset nvidia"
 
 usage() {
-  echo "Usage: $(basename "$0") [-y] [intel|on-demand|nvidia|status|auto|report]"
+  echo "Usage: $(basename "$0") [-y] [intel|on-demand|nvidia|status|auto|report|check]"
 }
 
 # sysfs path of the NVIDIA display controller (PCI class 0x03xxxx)
@@ -43,6 +45,87 @@ gpu_power_state() {
   local gpu
   gpu=$(find_gpu) || { echo "not found"; return 0; }
   cat "$gpu/power_state" 2>/dev/null || echo "unknown"
+}
+
+# Installed kernels, oldest first. The newest one boots next by default.
+installed_kernels() {
+  local f
+  for f in /boot/vmlinuz-*; do
+    [ -e "$f" ] && echo "${f#/boot/vmlinuz-}"
+  done | sort -V
+}
+
+# True if kernel $1 has the NVIDIA module. Reads modules.dep, like modprobe,
+# so prime-select's "off" aliases in intel mode don't get in the way.
+has_nvidia_module() {
+  grep -qE '/nvidia\.ko(\.[a-z]+)?:' "/lib/modules/$1/modules.dep" 2>/dev/null
+}
+
+# Installed driver series, e.g. "595-open" from nvidia-driver-595-open
+driver_series() {
+  dpkg-query -W -f='${Status} ${Package}\n' 'nvidia-driver-[0-9]*' 2>/dev/null |
+    awk '/^install ok installed/ { sub("^nvidia-driver-", "", $4); print $4; exit }'
+}
+
+# How to get the module for kernel $1: DKMS, or Ubuntu's prebuilt packages
+module_fix_hint() {
+  local k=$1 series pkg fallback
+  if dpkg-query -W -f='${Status}\n' 'nvidia-dkms-*' 2>/dev/null | grep -q '^install ok installed'; then
+    echo "  Fix: sudo dkms autoinstall -k $k"
+    return 0
+  fi
+  series=$(driver_series)
+  pkg=linux-modules-nvidia-$series-$k
+  if [ -n "$series" ] && apt-cache show "$pkg" >/dev/null 2>&1; then
+    echo "  Fix: sudo apt install $pkg"
+    return 0
+  fi
+  echo "  No module package for this kernel in the repo yet${series:+ ($pkg)}."
+  echo "  Try 'sudo apt update' later."
+  fallback=$(for k in $(installed_kernels); do has_nvidia_module "$k" && echo "$k"; done | tail -1)
+  if [ -n "$fallback" ]; then
+    echo "  Until then, boot $fallback (GRUB > Advanced options)."
+  fi
+}
+
+# Check that the running kernel and the one that boots next both have the
+# NVIDIA module. A kernel update can land before the matching module package.
+# --quiet: print only problems (for the apt hook). Returns 1 if one is missing.
+check_modules() {
+  local quiet=${1:-} running newest k label any=0 missing=0
+  running=$(uname -r)
+  newest=$(installed_kernels | tail -1)
+  [ -z "$newest" ] && newest=$running
+  # Decide "driver installed" from packages, not from modules: when the only
+  # kernel lacks its module, that is exactly the case to report.
+  if [ -n "$(driver_series)" ] ||
+     dpkg-query -W -f='${Status}\n' 'nvidia-dkms-*' 2>/dev/null | grep -q '^install ok installed'; then
+    any=1
+  fi
+  for k in $(installed_kernels); do
+    has_nvidia_module "$k" && any=1
+  done
+  if [ "$any" -eq 0 ]; then
+    [ "$quiet" = "--quiet" ] || echo "NVIDIA module: not found for any installed kernel (is the driver installed?)"
+    return 0
+  fi
+  for k in $(printf '%s\n' "$running" "$newest" | awk '!seen[$0]++'); do
+    if [ "$k" != "$running" ]; then
+      label="newest, boots next"
+    elif [ "$k" = "$newest" ]; then
+      label="running, newest"
+    else
+      label="running"
+    fi
+    if has_nvidia_module "$k"; then
+      [ "$quiet" = "--quiet" ] || echo "NVIDIA module for $k ($label): ok"
+    else
+      echo "NVIDIA module for $k ($label): MISSING"
+      module_fix_hint "$k"
+      missing=1
+    fi
+  done
+  return "$missing"
 }
 
 unload_nvidia() {
@@ -109,6 +192,7 @@ auto_select() {
     # -C /dev/null skips prime-select's blacklist in intel mode
     if ! modprobe -C /dev/null nvidia_drm modeset=1; then
       echo "Could not load the NVIDIA driver; keeping '$current'."
+      check_modules --quiet
       return 0
     fi
     loaded_here=1
@@ -151,7 +235,10 @@ apply_switch() {
   if [ "$target" = "intel" ]; then
     power_off_gpu
   else
-    modprobe nvidia_drm || echo "Warning: could not load the NVIDIA driver."
+    if ! modprobe nvidia_drm; then
+      echo "Warning: could not load the NVIDIA driver."
+      check_modules --quiet
+    fi
   fi
 
   echo "Starting $dm..."
@@ -167,6 +254,7 @@ report() {
   echo "Distro:  $(. /etc/os-release && echo "$PRETTY_NAME")"
   echo "Kernel:  $(uname -r)"
   echo "NVIDIA driver: $(modinfo -F version nvidia 2>/dev/null || echo "not found")"
+  check_modules | sed 's/^/  /'
   echo "Mode:    $(prime-select query 2>/dev/null || echo "prime-select not installed")"
   echo "Display manager: $(basename "$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null)" .service)"
   if command -v tlp >/dev/null 2>&1; then
@@ -204,6 +292,11 @@ report() {
 if [ "${1:-}" = "report" ]; then
   report
   exit 0
+fi
+
+if [ "${1:-}" = "check" ]; then
+  check_modules "${2:-}" && exit 0
+  exit 1
 fi
 
 if [ "${1:-}" = "--apply" ]; then
@@ -247,6 +340,7 @@ fi
 if [ "$TARGET" = "status" ]; then
   echo "Mode: $CURRENT"
   echo "NVIDIA GPU power state: $(gpu_power_state)  (D3cold = no power)"
+  check_modules || true
   exit 0
 fi
 

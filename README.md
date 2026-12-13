@@ -65,6 +65,7 @@ gpu-toggle nvidia       # switch to a specific mode (intel | on-demand | nvidia)
 gpu-toggle status       # print the current mode and the GPU's power state
 gpu-toggle -y intel     # skip the confirmation prompt
 gpu-toggle report       # print system details for a test report
+gpu-toggle check        # check the NVIDIA module is built for your kernels
 ```
 
 > ⚠️ Switching restarts your display manager, which **ends your desktop session
@@ -88,6 +89,26 @@ journalctl -u gpu-toggle-auto -b         # what it decided at boot
 - If you chose `nvidia` mode by hand, it is left alone.
 - Monitors on a Thunderbolt dock may not be detected yet that early in boot.
 - Plugging or unplugging a monitor after login still needs `gpu-toggle`.
+
+### Kernel updates without the NVIDIA module
+
+On Ubuntu the NVIDIA kernel module comes in its own package per kernel
+(`linux-modules-nvidia-<series>-<kernel>`). A kernel update sometimes arrives a
+few days before its module package. After a reboot the new kernel has no NVIDIA
+driver: `nvidia-smi` fails and external monitors stay dark.
+
+`gpu-toggle check` checks the running kernel and the one that boots next, and
+prints the fix if one of them is missing the module:
+
+```
+NVIDIA module for 7.0.0-44-generic (running, newest): MISSING
+  Fix: sudo apt install linux-modules-nvidia-595-open-7.0.0-44-generic
+```
+
+`install.sh` also adds an apt hook (`/etc/apt/apt.conf.d/99gpu-toggle-check`)
+that runs the check after every `apt install`/`upgrade`. If anything is missing it
+prints the same warning, so you see it before you reboot. If the module package
+isn't in the repo yet, it tells you which older kernel still has the module.
 
 **TLP users:** by default TLP keeps all PCI devices powered while on AC, so the
 NVIDIA GPU never powers off. `install.sh` adds `/etc/tlp.d/50-gpu-toggle.conf`
